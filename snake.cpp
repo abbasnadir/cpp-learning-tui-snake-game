@@ -1,142 +1,26 @@
-// Online C++ compiler (editor)
-// Write and run C++ online using this editor.
+// Game settings
+constexpr int TICK_SPEED = 140;
+constexpr int INPUT_POLLING_SPEED = 10;
+constexpr bool WALL_COLLISION = true;
 
+//-------------------------------------------------------------
 #include <algorithm>
-#include <cctype>
 #include <chrono>
+#include <deque>
 #include <iostream>
 #include <limits>
 #include <string>
 #include <thread>
 #include <vector>
 
-// Input Code ---------------------------------------------------
-static int normalizeKey(unsigned char c) {
-  int up = std::toupper(c);
-  if (up == 'W' || up == 'A' || up == 'S' || up == 'D' || up == 'Q') {
-    return up;
-  }
-  return -1; // Ignore stray keys so they don't overwrite a valid direction
-}
-
-#ifdef _WIN32
-#include <conio.h>
-
-void initInput() {}
-
-int getKey() {
-  int last = -1;
-  while (_kbhit()) {
-    int ch = _getch();
-    if (ch == 0 || ch == 224) {
-      switch (_getch()) {
-      case 72:
-        last = 'W';
-        break; // Up
-      case 80:
-        last = 'S';
-        break; // Down
-      case 75:
-        last = 'A';
-        break; // Left
-      case 77:
-        last = 'D';
-        break; // Right
-      }
-    } else {
-      int k = normalizeKey(static_cast<unsigned char>(ch));
-      if (k != -1)
-        last = k;
-    }
-  }
-  return last;
-}
-
-#else
-#include <cstdlib>
-#include <termios.h>
-#include <unistd.h>
-
-termios origTermios;
-void resetInput() { tcsetattr(STDIN_FILENO, TCSAFLUSH, &origTermios); }
-
-void initInput() {
-  tcgetattr(STDIN_FILENO, &origTermios);
-  atexit(resetInput);
-  termios raw = origTermios;
-  raw.c_lflag &= ~(ECHO | ICANON);
-  raw.c_cc[VMIN] = 0; // Non-blocking without breaking stdout via O_NONBLOCK
-  raw.c_cc[VTIME] = 0;
-  tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
-}
-
-int getKey() {
-  unsigned char buf[256];
-  int last = -1;
-  int state = 0; // 0 = normal, 1 = ESC, 2 = CSI (\033[...), 3 = SS3 (\033O)
-
-  while (true) {
-    ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
-    if (n <= 0)
-      break;
-
-    for (ssize_t i = 0; i < n; ++i) {
-      unsigned char c = buf[i];
-      if (state == 0) {
-        if (c == '\033') {
-          state = 1;
-        } else {
-          int k = normalizeKey(c);
-          if (k != -1)
-            last = k;
-        }
-      } else if (state == 1) {
-        if (c == '[')
-          state = 2;
-        else if (c == 'O')
-          state = 3;
-        else if (c == '\033')
-          state = 1;
-        else {
-          state = 0;
-          int k = normalizeKey(c);
-          if (k != -1)
-            last = k;
-        }
-      } else if (state == 2) {
-        if (c >= 0x40 && c <= 0x7E) { // End of CSI sequence
-          if (c == 'A')
-            last = 'W';
-          else if (c == 'B')
-            last = 'S';
-          else if (c == 'D')
-            last = 'A';
-          else if (c == 'C')
-            last = 'D';
-          state = 0;
-        }
-      } else if (state == 3) {
-        if (c == 'A')
-          last = 'W';
-        else if (c == 'B')
-          last = 'S';
-        else if (c == 'D')
-          last = 'A';
-        else if (c == 'C')
-          last = 'D';
-        state = 0;
-      }
-    }
-  }
-  return last;
-}
-#endif
-// --------------------------------------------------------------
+// AI generated code to get buffered keyboard inputs
+#include "input.h"
 
 using namespace std;
 
-int width, height;
+int width, height, appleX, appleY;
 string bottom, top;
+deque<int> snakeX, snakeY;
 
 void sleep(int milliseconds) {
   std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
@@ -146,15 +30,18 @@ void display(const std::vector<std::string> &snake) {
   string frame;
   frame.reserve(4096);
 
-  frame.append(60, '\n');
   frame += "\033[H\033[J";
   frame.append(top);
 
   for (const auto &row : snake) {
     frame += "│";
     for (char cell : row) {
-      if (cell == 'S') {
-        frame += "██"; // 2-column solid block for the snake
+      if (cell == 'A') {
+        frame += "🍎"; // 2-column apple
+      } else if (cell == 'H') {
+        frame += "🟩"; // 2-column head
+      } else if (cell == 'S') {
+        frame += "⬜"; // 2-column solid block for the snake
       } else {
         frame += "  "; // 2-column empty cell
       }
@@ -196,31 +83,120 @@ void setSize(int &width, int &height) {
   }
 }
 
+void summonApple(std::vector<std::string> &snake) {
+  // Find a random empty position for the apple
+  do {
+    appleX = rand() % static_cast<int>(snake[0].size());
+    appleY = rand() % static_cast<int>(snake.size());
+  } while (snake[appleY][appleX] != ' ');
+
+  // Place the apple on the grid
+  snake[appleY][appleX] = 'A';
+}
+
 void moveSnake(std::vector<std::string> &snake, int &x, int &y,
                char direction) {
-  // Clear the previous position
-  snake[y][x] = ' ';
-
   // Update the position based on the direction
   switch (direction) {
   case 'W':
-    y = (y - 1 + static_cast<int>(snake.size())) %
-        static_cast<int>(snake.size());
+    y = y - 1;
     break; // Up
   case 'S':
-    y = (y + 1) % static_cast<int>(snake.size());
+    y = y + 1;
     break; // Down
   case 'A':
-    x = (x - 1 + static_cast<int>(snake[0].size())) %
-        static_cast<int>(snake[0].size());
+    x = x - 1;
     break; // Left
   case 'D':
-    x = (x + 1) % static_cast<int>(snake[0].size());
+    x = x + 1;
     break; // Right
   }
 
+  if (WALL_COLLISION && x >= static_cast<int>(snake[0].size()) ||
+      y >= static_cast<int>(snake.size()) || x < 0 || y < 0) {
+    // If the snake collides with wall, end the game
+    std::cout << "\nYour score is: " << snakeX.size() - 1 << "\n";
+    std::cout << "Game Over! You collided with the wall.\n";
+    exit(0);
+  }
+
+  if (snake[y][x] == 'S') {
+    // If the snake collides with itself, end the game
+    std::cout << "\nYour score is: " << snakeX.size() - 1 << "\n";
+    std::cout << "Game Over! You collided with yourself.\n";
+    exit(0);
+  }
+
   // Set the new position
-  snake[y][x] = 'S';
+  snakeX.push_front(x);
+  snakeY.push_front(y);
+  snake[snakeY[1]][snakeX[1]] = 'S';
+  snake[snakeY.front()][snakeX.front()] = 'H';
+
+  bool appleEaten = (x == appleX && y == appleY);
+
+  if (appleEaten) {
+    // If the snake eats the apple, summon a new apple and grow the snake
+    summonApple(snake);
+  } else {
+    // Clear the previous position
+    snake[snakeY.back()][snakeX.back()] = ' ';
+    snakeX.pop_back();
+    snakeY.pop_back();
+  }
+}
+
+bool isOpposite(char a, char b) {
+  return (a == 'W' && b == 'S') || (a == 'S' && b == 'W') ||
+         (a == 'A' && b == 'D') || (a == 'D' && b == 'A');
+}
+
+void runGameLoop(std::vector<std::string> &snake, int &x, int &y,
+                 char &direction, int tickMs = TICK_SPEED,
+                 int pollMs = INPUT_POLLING_SPEED) {
+  using Clock = std::chrono::steady_clock;
+  auto lastTick = Clock::now();
+
+  char turnBuf[2];
+  int turnCount = 0;
+
+  display(snake);
+
+  while (true) {
+    // Poll all buffered inputs
+    for (int key : getKeys()) {
+      if (key == 'Q')
+        return;
+
+      if (turnCount < 2) {
+        char next = static_cast<char>(key);
+        char last = (turnCount == 0) ? direction : turnBuf[turnCount - 1];
+        if (next != last && !isOpposite(last, next)) {
+          turnBuf[turnCount++] = next;
+        }
+      }
+    }
+
+    // Move snake only when tickMs has passed
+    auto now = Clock::now();
+    auto elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTick)
+            .count();
+
+    if (elapsed >= tickMs) {
+      if (turnCount > 0) {
+        direction = turnBuf[0];
+        turnBuf[0] = turnBuf[1];
+        --turnCount;
+      }
+
+      moveSnake(snake, x, y, direction);
+      display(snake);
+      lastTick = now;
+    }
+
+    sleep(pollMs);
+  }
 }
 
 int main() {
@@ -258,20 +234,16 @@ int main() {
   initInput();
   int x = gridWidth / 2;
   int y = gridHeight / 2;
-  snake[y][x] = 'S';
+  snake[y][x] = 'H';
+  snake[y + 1][x] = 'S';
+  snakeX.push_front(x);
+  snakeY.push_front(y);
+  snakeX.push_back(x);
+  snakeY.push_back(y + 1);
   char direction = 'W';
+  summonApple(snake);
 
-  while (true) {
-    display(snake);
-    int in = getKey();
-    if (in == 'Q')
-      break;
-    if (in != -1)
-      direction = static_cast<char>(in);
-
-    moveSnake(snake, x, y, direction);
-    sleep(120); // Equal speed in all directions now that cells are square
-  }
+  runGameLoop(snake, x, y, direction);
 
   std::cout << "\033[?25h" << std::flush;
   return 0;
